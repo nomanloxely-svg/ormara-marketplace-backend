@@ -1,0 +1,28 @@
+{
+  "name": "noman_olx",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "setup:collections": "node setup-collections.mjs",
+    "setup:users-auth": "node add-users-password-hash.mjs",
+    "verify:collections": "node verify-collections.mjs",
+    "seed:data": "node seed-data.mjs",
+    "test:media": "node test-media.mjs",
+    "test:auth": "node test-auth.mjs",
+    "test:listings": "node test-listings.mjs",
+    "test:hardening": "node test-hardening.mjs",
+    "test:api:e2e": "node test-api-e2e.mjs",
+    "api:dev": "node local-api.mjs",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@wix/data": "^1.0.552",
+    "@wix/media": "^1.0.417",
+    "@wix/sdk": "^1.21.19"
+  }
+}
