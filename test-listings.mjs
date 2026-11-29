@@ -9,8 +9,11 @@ import {
   getListingById,
   listListings,
   listListingsPage,
+  listUserListingsPage,
   updateListing,
 } from './listings.mjs';
+import { createMineListingsHandler } from './api/listings/mine.mjs';
+import { serializeListing } from './api-serializers.mjs';
 import { loginUser } from './user-auth.mjs';
 import { createWixAdminClient } from './wix-admin.mjs';
 import { createUserSession, logoutUserSession } from './user-sessions.mjs';
@@ -260,11 +263,11 @@ async function runInMemoryTest() {
   const created = await createListing({
     client,
     sessionToken: ownerSession.token,
-    listing: { ...validListing, images: [{ src: mediaReference }] },
+    listing: { ...validListing, images: [mediaReference] },
   });
   assert.equal(created.userId, 'user-1');
   assert.equal(created.status, 'pending');
-  assert.equal(created.images[0].src, mediaReference);
+  assert.deepEqual(created.images, [{ src: mediaReference }]);
   assert.equal((await getListingById({ client, listingId: created._id }))._id, created._id);
   assert.equal((await listListings({ client, categoryId: 'category-1', areaId: 'area-1' })).length, 1);
   collections.Listings.push(
@@ -277,14 +280,130 @@ async function runInMemoryTest() {
   const nextApprovedPage = await listListingsPage({ client, limit: 1, offset: 1 });
   assert.deepEqual(nextApprovedPage.items.map((item) => item._id), ['approved-2']);
   assert.equal(nextApprovedPage.hasNext, false);
+  collections.Listings.push(
+    {
+      _id: 'owner-approved',
+      title: 'Owner approved listing',
+      description: 'Visible to its owner',
+      price: 100,
+      images: [],
+      categoryId: 'category-1',
+      cityId: 'city-1',
+      areaId: 'area-1',
+      contactNumber: '03001234567',
+      userId: 'user-1',
+      status: 'approved',
+      _createdDate: '2026-01-02T00:00:00.000Z',
+    },
+    {
+      _id: 'other-pending',
+      title: 'Other user pending listing',
+      description: 'Private to another user',
+      price: 100,
+      images: [],
+      userId: 'user-2',
+      status: 'pending',
+      _createdDate: '2026-01-03T00:00:00.000Z',
+    },
+  );
+  const ownFirstPage = await listUserListingsPage({
+    client,
+    userId: 'user-1',
+    limit: 1,
+    offset: 0,
+  });
+  const ownSecondPage = await listUserListingsPage({
+    client,
+    userId: 'user-1',
+    limit: 1,
+    offset: 1,
+  });
+  assert.equal(ownFirstPage.items.length, 1);
+  assert.equal(ownFirstPage.hasNext, true);
+  assert.equal(ownSecondPage.items.length, 1);
+  assert.equal(ownSecondPage.hasNext, false);
+  assert.deepEqual(
+    [...ownFirstPage.items, ...ownSecondPage.items].map((item) => item.status).sort(),
+    ['approved', 'pending'],
+  );
+  assert.ok(
+    [...ownFirstPage.items, ...ownSecondPage.items]
+      .every((item) => getReferenceId(item.userId) === 'user-1'),
+  );
+
+  const mineHandler = createMineListingsHandler({ createClient: () => client });
+  const unauthenticatedResponse = await invokeApiHandler(mineHandler, {
+    method: 'GET',
+    url: '/api/listings/mine',
+    headers: {},
+  });
+  assert.equal(unauthenticatedResponse.statusCode, 401);
+  const invalidSessionResponse = await invokeApiHandler(mineHandler, {
+    method: 'GET',
+    url: '/api/listings/mine',
+    headers: { authorization: `Bearer ${'A'.repeat(43)}` },
+  });
+  assert.equal(invalidSessionResponse.statusCode, 401);
+
+  const isolatedResponse = await invokeApiHandler(mineHandler, {
+    method: 'GET',
+    url: '/api/listings/mine?userId=user-2&limit=1&offset=0',
+    headers: { authorization: `Bearer ${ownerSession.token}` },
+  });
+  assert.equal(isolatedResponse.statusCode, 200);
+  assert.equal(isolatedResponse.body.data.length, 1);
+  assert.equal(isolatedResponse.body.data[0].status, 'pending');
+  assert.equal(isolatedResponse.body.data[0].id, created._id);
+  assert.equal(isolatedResponse.body.pagination.hasMore, true);
+  const secondIsolatedPage = await invokeApiHandler(mineHandler, {
+    method: 'GET',
+    url: '/api/listings/mine?userId=user-2&limit=1&offset=1',
+    headers: { authorization: `Bearer ${ownerSession.token}` },
+  });
+  assert.equal(secondIsolatedPage.statusCode, 200);
+  assert.equal(secondIsolatedPage.body.data.length, 1);
+  assert.equal(secondIsolatedPage.body.data[0].status, 'approved');
+  assert.equal(secondIsolatedPage.body.pagination.hasMore, false);
+
+  const cloudinaryImageUrl =
+    'https://res.cloudinary.com/test-cloud/image/upload/v1/ormara_uploads/photo.jpg';
+  collections.UserUploads.push({
+    _id: 'cloudinary-upload',
+    userId: 'user-1',
+    fileId: 'cloudinary:ormara_uploads/photo',
+    fileUrl: cloudinaryImageUrl,
+    fileName: 'photo.jpg',
+    mimeType: 'image/jpeg',
+    sizeInBytes: 1024,
+    status: 'ready',
+    quotaExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  });
+  const cloudinaryListing = await createListing({
+    client,
+    sessionToken: ownerSession.token,
+    listing: { ...validListing, images: [cloudinaryImageUrl] },
+  });
+  assert.deepEqual(cloudinaryListing.images, []);
+  assert.equal(cloudinaryListing.imageUrls, JSON.stringify([cloudinaryImageUrl]));
+  assert.deepEqual(serializeListing(cloudinaryListing).images, [cloudinaryImageUrl]);
+  await assert.rejects(
+    createListing({
+      client,
+      sessionToken: otherSession.token,
+      listing: { ...validListing, images: [cloudinaryImageUrl] },
+    }),
+    /not available to this user/,
+  );
 
   const updated = await updateListing({
     client,
     sessionToken: ownerSession.token,
     listingId: created._id,
-    updates: { price: 200 },
+    updates: { price: 200, images: [{ src: mediaReference }] },
   });
   assert.equal(updated.price, 200);
+  assert.deepEqual(updated.images, [{ src: mediaReference }]);
   assert.equal(updated.userId, 'user-1');
 
   await assert.rejects(
@@ -400,6 +519,23 @@ async function runInMemoryTest() {
   }))._id, created._id);
   assert.equal(await getListingById({ client, listingId: created._id }), null);
   console.log('Listing CRUD checks passed (in-memory; no Wix listing records created).');
+}
+
+async function invokeApiHandler(handler, request) {
+  const response = {
+    headers: {},
+    setHeader(name, value) {
+      this.headers[name] = value;
+    },
+    end(body) {
+      this.body = JSON.parse(body);
+    },
+  };
+  await handler(request, response);
+  return {
+    statusCode: response.statusCode,
+    body: response.body,
+  };
 }
 
 async function listActiveItems(client, collection) {

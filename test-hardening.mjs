@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
 import { enforceAuthRateLimit } from './auth-rate-limit.mjs';
 import { apiHandler, readJsonBody } from './api-utils.mjs';
 import { cleanupExpiredData } from './data-maintenance.mjs';
+import { createImageUploadHandler } from './api/media/upload.mjs';
 import uploadUrlHandler from './api/media/upload-url.mjs';
 import {
   completeImageUpload,
@@ -169,6 +171,7 @@ async function testConcurrentUploadQuota() {
       userId: 'user-1',
       mimeType: 'image/jpeg',
       sizeInBytes: 1024,
+      apiBaseUrl: 'https://api.example.test/api',
     })
   )));
 
@@ -199,6 +202,109 @@ async function testConcurrentUploadQuota() {
     }),
     (error) => error.status === 404,
   );
+}
+
+async function testCloudinaryUploadTicketFlow() {
+  const { client, getCollection } = createMemoryClient();
+  const ticket = await createImageUpload({
+    client,
+    userId: 'user-1',
+    mimeType: 'image/jpeg',
+    sizeInBytes: 5,
+    apiBaseUrl: 'https://api.example.test/api',
+  });
+  assert.equal(ticket.uploadUrl, 'https://api.example.test/api/media/upload');
+  assert.equal(ticket.method, 'PUT');
+  const publicId = `ormara_uploads/${ticket.uploadId}`;
+  const secureUrl = `https://res.cloudinary.com/test-cloud/image/upload/v1/${publicId}.jpg`;
+  const handler = createImageUploadHandler({
+    createClient: () => client,
+    uploadImage: async ({ bytes, publicId: requestedId }) => ({
+      publicId: requestedId,
+      secureUrl,
+      sizeInBytes: bytes.length,
+    }),
+    deleteImage: async () => {},
+  });
+  const response = {
+    headers: {},
+    setHeader(name, value) {
+      this.headers[name] = value;
+    },
+    end(body) {
+      this.body = JSON.parse(body);
+    },
+  };
+  const invalidResponse = {
+    headers: {},
+    setHeader(name, value) {
+      this.headers[name] = value;
+    },
+    end(body) {
+      this.body = JSON.parse(body);
+    },
+  };
+  await handler({
+    method: 'PUT',
+    url: '/api/media/upload',
+    headers: {
+      'content-type': 'image/jpeg',
+      'content-length': '5',
+      'x-upload-id': ticket.headers['X-Upload-Id'],
+      'x-upload-expires-at': ticket.headers['X-Upload-Expires-At'],
+      'x-upload-signature': '0'.repeat(64),
+    },
+    body: Buffer.alloc(0),
+  }, invalidResponse);
+  assert.equal(invalidResponse.statusCode, 401);
+
+  const uploadRequest = Readable.from([Buffer.from([1, 2, 3, 4, 5])]);
+  Object.assign(uploadRequest, {
+    method: 'PUT',
+    url: '/api/media/upload',
+    headers: {
+      'content-type': 'image/jpeg',
+      'content-length': '5',
+      'x-upload-id': ticket.headers['X-Upload-Id'],
+      'x-upload-expires-at': ticket.headers['X-Upload-Expires-At'],
+      'x-upload-signature': ticket.headers['X-Upload-Signature'],
+    },
+  });
+  await handler(uploadRequest, response);
+  assert.equal(response.statusCode, 200, JSON.stringify(response.body));
+  assert.deepEqual(response.body.data.file, { id: publicId });
+  assert.equal(getCollection('UserUploads')[0].status, 'uploaded');
+  assert.equal(getCollection('UserUploads')[0].fileUrl, secureUrl);
+  const retryResponse = {
+    headers: {},
+    setHeader(name, value) {
+      this.headers[name] = value;
+    },
+    end(body) {
+      this.body = JSON.parse(body);
+    },
+  };
+  await handler({
+    method: 'PUT',
+    url: '/api/media/upload',
+    headers: {
+      'x-upload-id': ticket.headers['X-Upload-Id'],
+      'x-upload-expires-at': ticket.headers['X-Upload-Expires-At'],
+      'x-upload-signature': ticket.headers['X-Upload-Signature'],
+    },
+    body: Buffer.alloc(0),
+  }, retryResponse);
+  assert.equal(retryResponse.statusCode, 200);
+  assert.deepEqual(retryResponse.body.data.file, { id: publicId });
+
+  const completed = await completeImageUpload({
+    client,
+    userId: 'user-1',
+    uploadId: ticket.uploadId,
+    fileId: publicId,
+  });
+  assert.equal(completed.status, 'ready');
+  assert.equal(getCollection('UserUploads')[0].status, 'ready');
 }
 
 async function testScheduledCleanup() {
@@ -244,22 +350,56 @@ async function testScheduledCleanup() {
       quotaExpiresAt: new Date(now - 1000),
       expiresAt: new Date(now - 1000),
     },
+    {
+      _id: 'attached-cloudinary-upload',
+      userId: 'user-1',
+      fileName: 'attached-cloudinary.jpg',
+      fileId: 'cloudinary:ormara_uploads/attached',
+      fileUrl: 'https://res.cloudinary.com/test-cloud/image/upload/v1/ormara_uploads/attached.jpg',
+      mimeType: 'image/jpeg',
+      sizeInBytes: 1024,
+      status: 'ready',
+      quotaExpiresAt: new Date(now - 1000),
+      expiresAt: new Date(now - 1000),
+    },
+    {
+      _id: 'abandoned-cloudinary-upload',
+      userId: 'user-1',
+      fileName: 'abandoned-cloudinary.jpg',
+      fileId: 'cloudinary:ormara_uploads/abandoned',
+      fileUrl: 'https://res.cloudinary.com/test-cloud/image/upload/v1/ormara_uploads/abandoned.jpg',
+      mimeType: 'image/jpeg',
+      sizeInBytes: 1024,
+      status: 'ready',
+      quotaExpiresAt: new Date(now - 1000),
+      expiresAt: new Date(now - 1000),
+    },
   );
   getCollection('Listings').push({
     _id: 'listing-1',
     images: ['wix:image://v1/media_attached/attached.jpg'],
+    imageUrls: JSON.stringify([
+      'wix:image://v1/media_attached/attached.jpg',
+      'https://res.cloudinary.com/test-cloud/image/upload/v1/ormara_uploads/attached.jpg',
+    ]),
   });
 
-  const summary = await cleanupExpiredData(client, now);
+  const deletedCloudinaryIds = [];
+  const summary = await cleanupExpiredData(client, now, {
+    deleteCloudinary: async (publicId) => deletedCloudinaryIds.push(publicId),
+  });
   assert.equal(summary.expiredSessionsRemoved, 1);
   assert.equal(summary.expiredRateLimitsRemoved, 1);
-  assert.equal(summary.uploadRecordsRemoved, 2);
-  assert.equal(summary.abandonedFilesDeleted, 1);
-  assert.equal(summary.referencedFilesRetained, 1);
+  assert.equal(summary.uploadRecordsRemoved, 3);
+  assert.equal(summary.abandonedFilesDeleted, 2);
+  assert.equal(summary.referencedFilesRetained, 2);
   assert.deepEqual(client.deletedFiles, ['media_abandoned']);
+  assert.deepEqual(deletedCloudinaryIds, ['ormara_uploads/abandoned']);
   assert.equal(getCollection('Sessions').length, 1);
-  assert.equal(getCollection('UserUploads').length, 1);
-  assert.ok(new Date(getCollection('UserUploads')[0].expiresAt).getTime() > now);
+  assert.equal(getCollection('UserUploads').length, 2);
+  assert.ok(getCollection('UserUploads').every(
+    (upload) => new Date(upload.expiresAt).getTime() > now,
+  ));
 }
 
 async function testCronAuthorization() {
@@ -354,8 +494,14 @@ async function testSafeDiagnosticLogging() {
 async function main() {
   const previousSecret = process.env.AUTH_RATE_LIMIT_SECRET;
   const previousApiKey = process.env.WIX_API_KEY;
+  const previousCloudName = process.env.CLOUDINARY_CLOUD_NAME;
+  const previousCloudKey = process.env.CLOUDINARY_API_KEY;
+  const previousCloudSecret = process.env.CLOUDINARY_API_SECRET;
   process.env.AUTH_RATE_LIMIT_SECRET = 'local-test-only-secret';
   process.env.WIX_API_KEY = 'local-test-only-secret';
+  process.env.CLOUDINARY_CLOUD_NAME = 'test-cloud';
+  process.env.CLOUDINARY_API_KEY = 'local-test-key';
+  process.env.CLOUDINARY_API_SECRET = 'local-test-secret';
 
   try {
     validateImageUploadInput({
@@ -373,6 +519,7 @@ async function main() {
     );
     await testConcurrentAuthLimit();
     await testConcurrentUploadQuota();
+    await testCloudinaryUploadTicketFlow();
     await testScheduledCleanup();
     await testCronAuthorization();
     await testSafeDiagnosticLogging();
@@ -387,6 +534,21 @@ async function main() {
       delete process.env.WIX_API_KEY;
     } else {
       process.env.WIX_API_KEY = previousApiKey;
+    }
+    if (previousCloudName === undefined) {
+      delete process.env.CLOUDINARY_CLOUD_NAME;
+    } else {
+      process.env.CLOUDINARY_CLOUD_NAME = previousCloudName;
+    }
+    if (previousCloudKey === undefined) {
+      delete process.env.CLOUDINARY_API_KEY;
+    } else {
+      process.env.CLOUDINARY_API_KEY = previousCloudKey;
+    }
+    if (previousCloudSecret === undefined) {
+      delete process.env.CLOUDINARY_API_SECRET;
+    } else {
+      process.env.CLOUDINARY_API_SECRET = previousCloudSecret;
     }
   }
 }

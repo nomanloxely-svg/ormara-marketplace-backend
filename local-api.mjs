@@ -5,11 +5,13 @@ import areas from './api/areas.mjs';
 import categories from './api/categories.mjs';
 import cities from './api/cities.mjs';
 import listing from './api/listings/[listingId].mjs';
+import mineListings from './api/listings/mine.mjs';
 import listings from './api/listings.mjs';
 import login from './api/auth/login.mjs';
 import logout from './api/auth/logout.mjs';
 import register from './api/auth/register.mjs';
 import currentUser from './api/me.mjs';
+import upload from './api/media/upload.mjs';
 import uploadUrl from './api/media/upload-url.mjs';
 import { sendNotFound } from './api-utils.mjs';
 
@@ -21,8 +23,10 @@ const routes = new Map([
   ['/api/categories', categories],
   ['/api/cities', cities],
   ['/api/areas', areas],
+  ['/api/listings/mine', mineListings],
   ['/api/listings', listings],
   ['/api/media/upload-url', uploadUrl],
+  ['/api/media/upload', upload],
 ]);
 
 export function createLocalApiServer() {

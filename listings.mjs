@@ -1,6 +1,11 @@
 import { createWixAdminClient } from './wix-admin.mjs';
 import { validateUserSession } from './user-sessions.mjs';
-import { assertOwnedImages, MAX_IMAGE_COUNT } from './uploads.mjs';
+import {
+  assertOwnedImages,
+  getListingImageSources,
+  MAX_IMAGE_COUNT,
+} from './uploads.mjs';
+import { isCloudinaryImageUrl } from './cloudinary-client.mjs';
 
 const LISTINGS_COLLECTION = 'Listings';
 const IMAGE_REFERENCE_PATTERN = /^wix:image:\/\/v1\/[^/\s?#]+\/[^?#\s]+(?:#[^\s]*)?$/;
@@ -70,12 +75,16 @@ function normalizeImages(images) {
 
     if (
       typeof source !== 'string'
-      || (!IMAGE_REFERENCE_PATTERN.test(source) && !WIX_IMAGE_URL_PATTERN.test(source))
+      || (
+        !IMAGE_REFERENCE_PATTERN.test(source)
+        && !WIX_IMAGE_URL_PATTERN.test(source)
+        && !isCloudinaryImageUrl(source)
+      )
     ) {
-      throw new Error(`images[${index}] must be a Wix Media Manager image reference.`);
+      throw new Error(`images[${index}] must be a Wix or Cloudinary image URL.`);
     }
 
-    return image;
+    return source;
   });
 }
 
@@ -105,7 +114,12 @@ function normalizeListingFields(listing) {
     throw new Error('price must be a finite number greater than or equal to zero.');
   }
   normalized.price = listing.price;
-  normalized.images = normalizeImages(listing.images);
+  const imageSources = normalizeImages(listing.images);
+  normalized.images = imageSources
+    .filter((source) => !isCloudinaryImageUrl(source))
+    .map((source) => ({ src: source }));
+  normalized.imageUrls = JSON.stringify(imageSources);
+  normalized.imageSources = imageSources;
 
   return normalized;
 }
@@ -137,7 +151,7 @@ function editableValuesFrom(item) {
     title: item.title,
     description: item.description,
     price: item.price,
-    images: item.images ?? [],
+    images: getListingImageSources(item),
     categoryId: getReferenceId(item.categoryId),
     cityId: getReferenceId(item.cityId),
     areaId: getReferenceId(item.areaId),
@@ -165,10 +179,11 @@ export async function createListing({
   assertEditableFields(listing);
   const normalized = normalizeListingFields(listing);
   await validateLocationAndCategory(client, normalized);
-  await assertOwnedImages(client, session.userId, normalized.images);
+  const { imageSources, ...fields } = normalized;
+  await assertOwnedImages(client, session.userId, imageSources);
 
   return client.items.insert(LISTINGS_COLLECTION, {
-    ...normalized,
+    ...fields,
     userId: session.userId,
     status: 'pending',
   });
@@ -203,12 +218,7 @@ export async function listListingsPage({
   offset,
   client = createWixAdminClient(),
 } = {}) {
-  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
-    throw new Error('limit must be an integer between 1 and 50.');
-  }
-  if (!Number.isInteger(offset) || offset < 0 || offset > 100000) {
-    throw new Error('offset must be an integer between 0 and 100000.');
-  }
+  validateListingsPagination(limit, offset);
 
   let query = client.items.query(LISTINGS_COLLECTION).eq('status', 'approved');
   if (categoryId !== undefined) {
@@ -227,6 +237,37 @@ export async function listListingsPage({
     items: result.items ?? [],
     hasNext: result.hasNext(),
   };
+}
+
+export async function listUserListingsPage({
+  userId,
+  limit,
+  offset,
+  client = createWixAdminClient(),
+} = {}) {
+  validateListingsPagination(limit, offset);
+
+  const result = await client.items
+    .query(LISTINGS_COLLECTION)
+    .eq('userId', requireText(userId, 'userId'))
+    .descending('_createdDate')
+    .limit(limit)
+    .skip(offset)
+    .find({ consistentRead: true });
+
+  return {
+    items: result.items ?? [],
+    hasNext: result.hasNext(),
+  };
+}
+
+function validateListingsPagination(limit, offset) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+    throw new Error('limit must be an integer between 1 and 50.');
+  }
+  if (!Number.isInteger(offset) || offset < 0 || offset > 100000) {
+    throw new Error('offset must be an integer between 0 and 100000.');
+  }
 }
 
 export async function updateListing({
@@ -249,11 +290,17 @@ export async function updateListing({
     ...updates,
   });
   await validateLocationAndCategory(client, normalized);
-  await assertOwnedImages(client, session.userId, normalized.images, existing.images ?? []);
+  const { imageSources, ...fields } = normalized;
+  await assertOwnedImages(
+    client,
+    session.userId,
+    imageSources,
+    getListingImageSources(existing),
+  );
 
   return client.items.update(LISTINGS_COLLECTION, {
     _id: existing._id,
-    ...normalized,
+    ...fields,
     userId: session.userId,
     status: existing.status ?? 'pending',
   });

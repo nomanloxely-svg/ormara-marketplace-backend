@@ -86,6 +86,7 @@ export const COLLECTIONS = [
     { key: 'description', type: 'TEXT' },
     { key: 'price', type: 'NUMBER' },
     { key: 'images', type: 'MEDIA_GALLERY' },
+    { key: 'imageUrls', type: 'TEXT' },
     {
       key: 'categoryId',
       type: 'REFERENCE',

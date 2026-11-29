@@ -1,3 +1,5 @@
+import { getListingImageSources } from './uploads.mjs';
+
 function referenceId(reference) {
   if (typeof reference === 'string') {
     return reference;
@@ -29,7 +31,7 @@ export function serializeListing(listing) {
     title: listing.title,
     description: listing.description,
     price: listing.price,
-    images: listing.images ?? [],
+    images: getListingImageSources(listing),
     categoryId: referenceId(listing.categoryId),
     cityId: referenceId(listing.cityId),
     areaId: referenceId(listing.areaId),

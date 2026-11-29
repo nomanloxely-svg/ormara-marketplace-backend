@@ -12,8 +12,8 @@ import { logoutUserSession } from './user-sessions.mjs';
 import { MAX_IMAGE_BYTES } from './uploads.mjs';
 
 function usage() {
-  return 'Usage: npm run test:api:e2e -- [--apply] <path-to-test-image>\n'
-    + 'Set API_BASE_URL to override http://127.0.0.1:3000/api.';
+  return 'Usage: npm run test:api:e2e -- [--apply] [--base-url <url>] <path-to-test-image>\n'
+    + 'Use --base-url or API_BASE_URL to override http://127.0.0.1:3000/api.';
 }
 
 function parseArguments(args) {
@@ -23,9 +23,23 @@ function parseArguments(args) {
 
   let apply = false;
   let imagePath;
-  for (const arg of args) {
+  let baseUrl;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
     if (arg === '--apply') {
       apply = true;
+    } else if (arg === '--base-url') {
+      const value = args[index + 1];
+      if (!value || value.startsWith('--') || baseUrl !== undefined) {
+        throw new Error(usage());
+      }
+      baseUrl = value;
+      index += 1;
+    } else if (arg.startsWith('--base-url=')) {
+      if (baseUrl !== undefined || arg.length === '--base-url='.length) {
+        throw new Error(usage());
+      }
+      baseUrl = arg.slice('--base-url='.length);
     } else if (arg.startsWith('--') || imagePath !== undefined) {
       throw new Error(usage());
     } else {
@@ -36,7 +50,26 @@ function parseArguments(args) {
   if (!imagePath) {
     throw new Error(usage());
   }
-  return { apply, imagePath };
+  return { apply, baseUrl, imagePath };
+}
+
+function normalizeApiBaseUrl(value) {
+  const parsed = new URL(value);
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('The API base URL must use HTTP or HTTPS.');
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('The API base URL must not include credentials, a query, or a fragment.');
+  }
+
+  const path = parsed.pathname.replace(/\/+$/, '');
+  if (!path) {
+    parsed.pathname = '/api';
+  } else if (!path.endsWith('/api')) {
+    parsed.pathname = `${path}/api`;
+  }
+
+  return parsed.href;
 }
 
 function promptLine(question) {
@@ -421,6 +454,9 @@ async function main() {
     return;
   }
 
+  const baseUrl = normalizeApiBaseUrl(
+    options.baseUrl ?? process.env.API_BASE_URL ?? 'http://127.0.0.1:3000/api',
+  );
   const image = await loadImage(options.imagePath);
   if (image.bytes.length > MAX_IMAGE_BYTES) {
     throw new Error('The test image must be no larger than 2 MiB.');
@@ -433,12 +469,7 @@ async function main() {
     return;
   }
 
-  const baseUrl = process.env.API_BASE_URL ?? 'http://127.0.0.1:3000/api';
-  const parsedBaseUrl = new URL(baseUrl);
-  if (!['http:', 'https:'].includes(parsedBaseUrl.protocol)) {
-    throw new Error('API_BASE_URL must use HTTP or HTTPS.');
-  }
-  await runIntegrationTest({ baseUrl: parsedBaseUrl.href, image });
+  await runIntegrationTest({ baseUrl, image });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

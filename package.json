@@ -6,9 +6,11 @@
   "scripts": {
     "setup:collections": "node setup-collections.mjs",
     "setup:users-auth": "node add-users-password-hash.mjs",
+    "setup:listings-image-urls": "node add-listing-image-urls-field.mjs",
     "verify:collections": "node verify-collections.mjs",
     "seed:data": "node seed-data.mjs",
     "test:media": "node test-media.mjs",
+    "test:cloudinary": "node test-cloudinary.mjs",
     "test:auth": "node test-auth.mjs",
     "test:listings": "node test-listings.mjs",
     "test:hardening": "node test-hardening.mjs",
@@ -23,6 +25,7 @@
   "dependencies": {
     "@wix/data": "^1.0.552",
     "@wix/media": "^1.0.417",
-    "@wix/sdk": "^1.21.19"
+    "@wix/sdk": "^1.21.19",
+    "cloudinary": "^2.11.0"
   }
 }

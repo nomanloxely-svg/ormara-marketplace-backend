@@ -1,4 +1,9 @@
-import { getMediaFileId, UNATTACHED_UPLOAD_RETENTION_MS } from './uploads.mjs';
+import { getListingImageSources, getMediaFileId, UNATTACHED_UPLOAD_RETENTION_MS } from './uploads.mjs';
+import {
+  deleteCloudinaryImage,
+  getCloudinaryPublicId,
+  isCloudinaryImageUrl,
+} from './cloudinary-client.mjs';
 
 const DEFAULT_CLEANUP_BATCH_SIZE = 100;
 const SWEEP_BATCH_SIZE = 1000;
@@ -48,28 +53,30 @@ async function removeAllExpiredItems(client, collection, now) {
   return removed;
 }
 
-async function findImageFileIdsInListings(client) {
-  const fileIds = new Set();
+async function findImageReferencesInListings(client) {
+  const wixFileIds = new Set();
+  const cloudinaryUrls = new Set();
   let page = await client.items
     .query('Listings')
-    .fields('images')
+    .fields('images', 'imageUrls')
     .limit(1000)
     .find({ consistentRead: true });
   let pagesRead = 0;
 
   while (true) {
     for (const listing of page.items ?? []) {
-      for (const image of listing.images ?? []) {
-        const source = typeof image === 'string' ? image : image?.src;
+      for (const source of getListingImageSources(listing)) {
         const fileId = getMediaFileId(source);
         if (fileId) {
-          fileIds.add(fileId);
+          wixFileIds.add(fileId);
+        } else if (isCloudinaryImageUrl(source)) {
+          cloudinaryUrls.add(source);
         }
       }
     }
 
     if (!page.hasNext()) {
-      return fileIds;
+      return { wixFileIds, cloudinaryUrls };
     }
     if (pagesRead >= 99) {
       throw new Error('Media cleanup exceeded its listing scan limit; no images were deleted.');
@@ -89,7 +96,7 @@ async function findUploadedFile(client, fileName) {
   return (result.files ?? []).find((file) => file.displayName === fileName) ?? null;
 }
 
-async function cleanupExpiredUploads(client, now) {
+async function cleanupExpiredUploads(client, now, deleteCloudinary = deleteCloudinaryImage) {
   let removedRecords = 0;
   let deletedFiles = 0;
   let retainedFiles = 0;
@@ -107,7 +114,7 @@ async function cleanupExpiredUploads(client, now) {
     }
 
     if (!referencedFileIds) {
-      referencedFileIds = await findImageFileIdsInListings(client);
+      referencedFileIds = await findImageReferencesInListings(client);
     }
 
     const resolvedUploads = [];
@@ -118,7 +125,11 @@ async function cleanupExpiredUploads(client, now) {
           throw new Error('An expired UserUploads item is missing its Wix item ID.');
         }
         let fileId = upload.fileId;
-        if (typeof fileId !== 'string' && typeof upload.fileName === 'string') {
+        if (
+          typeof fileId !== 'string'
+          && !getCloudinaryPublicId(fileId)
+          && typeof upload.fileName === 'string'
+        ) {
           const file = await findUploadedFile(client, upload.fileName);
           fileId = file?._id;
         }
@@ -127,12 +138,15 @@ async function cleanupExpiredUploads(client, now) {
       resolvedUploads.push(...resolvedBatch);
     }
 
-    const referenced = resolvedUploads.filter(({ fileId }) => (
-      typeof fileId === 'string' && referencedFileIds.has(fileId)
-    ));
-    const removable = resolvedUploads.filter(({ fileId }) => (
-      typeof fileId !== 'string' || !referencedFileIds.has(fileId)
-    ));
+    const isReferenced = ({ upload, fileId }) => {
+      const publicId = getCloudinaryPublicId(fileId);
+      if (publicId) {
+        return referencedFileIds.cloudinaryUrls.has(upload.fileUrl);
+      }
+      return typeof fileId === 'string' && referencedFileIds.wixFileIds.has(fileId);
+    };
+    const referenced = resolvedUploads.filter(isReferenced);
+    const removable = resolvedUploads.filter((entry) => !isReferenced(entry));
 
     const retained = await Promise.all(referenced.map(async ({ upload, fileId }) => {
       const updated = await client.items.update('UserUploads', {
@@ -153,9 +167,17 @@ async function cleanupExpiredUploads(client, now) {
     }));
     retainedFiles += retained.length;
 
+    const cloudinaryIdsToDelete = removable
+      .map(({ fileId }) => getCloudinaryPublicId(fileId))
+      .filter((publicId) => typeof publicId === 'string');
+    for (const publicId of cloudinaryIdsToDelete) {
+      await deleteCloudinary(publicId);
+      deletedFiles += 1;
+    }
+
     const fileIdsToDelete = removable
       .map(({ fileId }) => fileId)
-      .filter((fileId) => typeof fileId === 'string');
+      .filter((fileId) => typeof fileId === 'string' && !getCloudinaryPublicId(fileId));
     for (let index = 0; index < fileIdsToDelete.length; index += 100) {
       const fileBatch = fileIdsToDelete.slice(index, index + 100);
       await client.files.bulkDeleteFiles(fileBatch, { permanent: true });
@@ -186,10 +208,14 @@ async function cleanupExpiredUploads(client, now) {
   };
 }
 
-export async function cleanupExpiredData(client, now = Date.now()) {
+export async function cleanupExpiredData(
+  client,
+  now = Date.now(),
+  { deleteCloudinary = deleteCloudinaryImage } = {},
+) {
   const sessions = await removeAllExpiredItems(client, 'Sessions', now);
   const rateLimits = await removeAllExpiredItems(client, 'AuthRateLimits', now);
-  const uploads = await cleanupExpiredUploads(client, now);
+  const uploads = await cleanupExpiredUploads(client, now, deleteCloudinary);
 
   return {
     expiredSessionsRemoved: sessions,
