@@ -1,9 +1,9 @@
 import { enforceAuthRateLimit } from '../../auth-rate-limit.mjs';
-import { apiHandler, readJsonBody, getClientIp } from '../../api-utils.mjs';
+import { marketplaceApiHandler, readJsonBody, getClientIp } from '../../api-utils.mjs';
 import { registerUser } from '../../user-auth.mjs';
 import { createWixAdminClient } from '../../wix-admin.mjs';
 
-export default apiHandler(['POST'], async (request) => {
+export default marketplaceApiHandler(['POST'], async (request) => {
   const body = await readJsonBody(request);
   const client = createWixAdminClient();
 

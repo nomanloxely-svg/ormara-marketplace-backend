@@ -1,6 +1,12 @@
-import { ApiError, apiHandler, getBearerToken, getQueryParam } from '../../api-utils.mjs';
+import {
+  ApiError,
+  marketplaceApiHandler,
+  getBearerToken,
+  getQueryParam,
+} from '../../api-utils.mjs';
 import { serializeListing } from '../../api-serializers.mjs';
 import { createWixAdminClient } from '../../wix-admin.mjs';
+import { getAppConfig as readAppConfig } from '../../app-config.mjs';
 import { listUserListingsPage } from '../../listings.mjs';
 import { validateUserSession } from '../../user-sessions.mjs';
 
@@ -20,8 +26,11 @@ function getIntegerQueryParam(request, name, defaultValue, maximum) {
   return parsed;
 }
 
-export function createMineListingsHandler({ createClient = createWixAdminClient } = {}) {
-  return apiHandler(['GET'], async (request) => {
+export function createMineListingsHandler({
+  createClient = createWixAdminClient,
+  getAppConfig = () => readAppConfig({ client: createClient() }),
+} = {}) {
+  return marketplaceApiHandler(['GET'], async (request) => {
     const token = getBearerToken(request);
     const client = createClient();
     const session = await validateUserSession(token, { client });
@@ -50,7 +59,7 @@ export function createMineListingsHandler({ createClient = createWixAdminClient 
         nextOffset: page.hasNext ? offset + limit : null,
       },
     };
-  });
+  }, { getAppConfig });
 }
 
 export default createMineListingsHandler();

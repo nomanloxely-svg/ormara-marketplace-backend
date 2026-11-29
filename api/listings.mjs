@@ -1,5 +1,12 @@
-import { ApiError, apiHandler, getBearerToken, getQueryParam, readJsonBody } from '../api-utils.mjs';
+import {
+  ApiError,
+  marketplaceApiHandler,
+  getBearerToken,
+  getQueryParam,
+  readJsonBody,
+} from '../api-utils.mjs';
 import { serializeListing } from '../api-serializers.mjs';
+import { getAppConfig as readAppConfig } from '../app-config.mjs';
 import { createWixAdminClient } from '../wix-admin.mjs';
 import { createListing, listListingsPage } from '../listings.mjs';
 
@@ -21,13 +28,21 @@ function getIntegerQueryParam(request, name, defaultValue, maximum) {
   return parsed;
 }
 
-export function createListingsHandler({ createClient = createWixAdminClient } = {}) {
-  return apiHandler(['GET', 'POST'], async (request) => {
+export function createListingsHandler({
+  createClient = createWixAdminClient,
+  getAppConfig = () => readAppConfig({ client: createClient() }),
+} = {}) {
+  return marketplaceApiHandler(['GET', 'POST'], async (request) => {
     const client = createClient();
 
     if (request.method === 'GET') {
       const categoryId = getQueryParam(request, 'categoryId');
       const areaId = getQueryParam(request, 'areaId');
+      const searchValue = getQueryParam(request, 'search');
+      const search = searchValue?.trim() || undefined;
+      if (search && search.length > 100) {
+        throw new ApiError(400, 'invalid_request', 'search must not exceed 100 characters.');
+      }
       const listingType = getQueryParam(request, 'listingType') ?? 'sale';
       if (!LISTING_TYPES.has(listingType)) {
         throw new ApiError(400, 'invalid_request', 'listingType must be either "sale" or "wanted".');
@@ -42,6 +57,7 @@ export function createListingsHandler({ createClient = createWixAdminClient } = 
         categoryId,
         areaId,
         listingType,
+        search,
         limit,
         offset,
       });
@@ -67,7 +83,7 @@ export function createListingsHandler({ createClient = createWixAdminClient } = 
     }
 
     return { status: 201, data: serializeListing(listing) };
-  });
+  }, { getAppConfig });
 }
 
 export default createListingsHandler();

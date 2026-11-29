@@ -171,6 +171,22 @@ export function apiHandler(methods, action) {
   };
 }
 
+export function marketplaceApiHandler(methods, action, { getAppConfig } = {}) {
+  return apiHandler(methods, async (request) => {
+    const config = getAppConfig
+      ? await getAppConfig()
+      : await import('./app-config.mjs').then(({ getAppConfig: readConfig }) => readConfig());
+    if (config.appEnabled !== true) {
+      throw new ApiError(
+        503,
+        'app_disabled',
+        config.message?.trim() || 'Ormara Marketplace is currently unavailable.',
+      );
+    }
+    return action(request);
+  });
+}
+
 export async function readJsonBody(request, maxBytes = 64 * 1024) {
   const contentType = request.headers?.['content-type'];
   if (typeof contentType !== 'string' || !contentType.toLowerCase().startsWith('application/json')) {

@@ -1,4 +1,4 @@
-import { ApiError, apiHandler } from '../../api-utils.mjs';
+import { ApiError, marketplaceApiHandler } from '../../api-utils.mjs';
 import {
   cloudinaryFileId,
   deleteCloudinaryImage,
@@ -62,8 +62,9 @@ export function createImageUploadHandler({
   createClient = createWixAdminClient,
   uploadImage = uploadCloudinaryImage,
   deleteImage = deleteCloudinaryImage,
+  getAppConfig,
 } = {}) {
-  return apiHandler(['PUT'], async (request) => {
+  return marketplaceApiHandler(['PUT'], async (request) => {
     const uploadId = getHeader(request, 'x-upload-id');
     const expiresAt = getHeader(request, 'x-upload-expires-at');
     const signature = getHeader(request, 'x-upload-signature');
@@ -132,7 +133,7 @@ export function createImageUploadHandler({
     }
 
     return { data: { file: { id: publicId } } };
-  });
+  }, { getAppConfig });
 }
 
 export default createImageUploadHandler();

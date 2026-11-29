@@ -4,7 +4,7 @@ import { enforceAuthRateLimit } from './auth-rate-limit.mjs';
 import { apiHandler, readJsonBody } from './api-utils.mjs';
 import { cleanupExpiredData } from './data-maintenance.mjs';
 import { createImageUploadHandler } from './api/media/upload.mjs';
-import uploadUrlHandler from './api/media/upload-url.mjs';
+import { createUploadUrlHandler } from './api/media/upload-url.mjs';
 import {
   completeImageUpload,
   createImageUpload,
@@ -225,6 +225,7 @@ async function testCloudinaryUploadTicketFlow() {
       sizeInBytes: bytes.length,
     }),
     deleteImage: async () => {},
+    getAppConfig: async () => ({ appEnabled: true, message: '' }),
   });
   const response = {
     headers: {},
@@ -405,6 +406,9 @@ async function testScheduledCleanup() {
 async function testCronAuthorization() {
   const previousSecret = process.env.CRON_SECRET;
   process.env.CRON_SECRET = 'local-cron-test-secret';
+  const uploadUrlHandler = createUploadUrlHandler({
+    getAppConfig: async () => ({ appEnabled: true, message: '' }),
+  });
   const response = {
     headers: {},
     setHeader(name, value) {

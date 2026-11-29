@@ -14,8 +14,12 @@ import {
 } from './listings.mjs';
 import { createMineListingsHandler } from './api/listings/mine.mjs';
 import { createListingsHandler } from './api/listings.mjs';
+import { createAppConfigHandler } from './api/app-config.mjs';
+import { getAppConfig, DEFAULT_APP_CONFIG_MESSAGE } from './app-config.mjs';
 import { serializeListing } from './api-serializers.mjs';
 import { addListingTypeField } from './add-listing-type-field.mjs';
+import { setupAppConfig } from './setup-app-config.mjs';
+import { COLLECTIONS } from './setup-collections.mjs';
 import { loginUser } from './user-auth.mjs';
 import { createWixAdminClient } from './wix-admin.mjs';
 import { createUserSession, logoutUserSession } from './user-sessions.mjs';
@@ -141,6 +145,7 @@ async function runInMemoryTest() {
         expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
       },
     ],
+    AppConfig: [{ _id: 'app-config-1', appEnabled: true, message: 'Maintenance message' }],
     Listings: [],
   };
   let nextItemId = 0;
@@ -193,6 +198,9 @@ async function runInMemoryTest() {
           if (operator === 'eq') return item[field] === value;
           if (operator === 'ne') return item[field] !== value;
           if (operator === 'empty') return item[field] === undefined || item[field] === null;
+          if (operator === 'contains') {
+            return String(item[field] ?? '').toLowerCase().includes(String(value).toLowerCase());
+          }
           const itemValue = new Date(item[field]).getTime();
           const filterValue = new Date(value).getTime();
           return operator === 'gt' ? itemValue > filterValue : itemValue < filterValue;
@@ -208,6 +216,10 @@ async function runInMemoryTest() {
           },
           isEmpty(field) {
             filters.push([field, 'empty']);
+            return query;
+          },
+          contains(field, value) {
+            filters.push([field, 'contains', value]);
             return query;
           },
           or(otherQuery) {
@@ -312,22 +324,27 @@ async function runInMemoryTest() {
   const legacyApproved = {
     _id: 'legacy-approved',
     title: 'Legacy listing',
+    description: 'Older bicycle in good condition',
     status: 'approved',
     categoryId: 'category-1',
     areaId: 'area-1',
     images: [],
+    _createdDate: '2026-01-02T00:00:00.000Z',
   };
   const wantedApproved = {
     _id: 'wanted-approved',
     title: 'Wanted listing',
+    description: 'Looking for a small fishing boat',
     status: 'approved',
     listingType: 'wanted',
     categoryId: 'category-1',
     areaId: 'area-1',
     images: [],
+    _createdDate: '2026-01-03T00:00:00.000Z',
   };
   collections.Listings.push(legacyApproved, wantedApproved);
   assert.equal(serializeListing(legacyApproved).listingType, 'sale');
+  assert.equal(serializeListing(legacyApproved).createdAt, legacyApproved._createdDate);
 
   const saleCategoryPage = await listListingsPage({
     client,
@@ -355,6 +372,27 @@ async function runInMemoryTest() {
   });
   assert.equal(wantedApiResponse.statusCode, 200);
   assert.deepEqual(wantedApiResponse.body.data.map((item) => item.id), [wantedApproved._id]);
+  const titleSearchResponse = await invokeApiHandler(listingsHandler, {
+    method: 'GET',
+    url: '/api/listings?listingType=wanted&categoryId=category-1&search=Wanted',
+    headers: {},
+  });
+  assert.deepEqual(titleSearchResponse.body.data.map((item) => item.id), [wantedApproved._id]);
+  const descriptionSearchResponse = await invokeApiHandler(listingsHandler, {
+    method: 'GET',
+    url: '/api/listings?listingType=wanted&categoryId=category-1&search=fishing',
+    headers: {},
+  });
+  assert.deepEqual(
+    descriptionSearchResponse.body.data.map((item) => item.id),
+    [wantedApproved._id],
+  );
+  const oversizedSearchResponse = await invokeApiHandler(listingsHandler, {
+    method: 'GET',
+    url: `/api/listings?search=${'a'.repeat(101)}`,
+    headers: {},
+  });
+  assert.equal(oversizedSearchResponse.statusCode, 400);
   const defaultListingsResponse = await invokeApiHandler(listingsHandler, {
     method: 'GET',
     url: '/api/listings?categoryId=category-1&limit=20&offset=0',
@@ -369,6 +407,77 @@ async function runInMemoryTest() {
     headers: {},
   });
   assert.equal(invalidTypeResponse.statusCode, 400);
+  const disabledListingsHandler = createListingsHandler({
+    createClient: () => client,
+    getAppConfig: async () => ({ appEnabled: false, message: 'Beta is paused.' }),
+  });
+  const disabledListingsResponse = await invokeApiHandler(disabledListingsHandler, {
+    method: 'GET',
+    url: '/api/listings',
+    headers: {},
+  });
+  assert.equal(disabledListingsResponse.statusCode, 503);
+  assert.equal(disabledListingsResponse.body.error.code, 'app_disabled');
+  assert.equal(disabledListingsResponse.body.error.message, 'Beta is paused.');
+  const configHandler = createAppConfigHandler({
+    readConfig: async () => ({ appEnabled: false, message: 'Beta is paused.' }),
+  });
+  const publicConfigResponse = await invokeApiHandler(configHandler, {
+    method: 'GET',
+    url: '/api/app-config',
+    headers: {},
+  });
+  assert.equal(publicConfigResponse.statusCode, 200);
+  assert.deepEqual(publicConfigResponse.body.data, {
+    appEnabled: false,
+    message: 'Beta is paused.',
+  });
+
+  let configCollectionExists = false;
+  const configRecords = [];
+  const configSetupClient = {
+    collections: {
+      async listDataCollections() {
+        return { collections: configCollectionExists ? [{ _id: 'AppConfig' }] : [] };
+      },
+      async createDataCollection(schema) {
+        assert.deepEqual(schema, COLLECTIONS.find((collection) => collection._id === 'AppConfig'));
+        configCollectionExists = true;
+        return { _id: 'AppConfig' };
+      },
+    },
+    items: {
+      query(collection) {
+        assert.equal(collection, 'AppConfig');
+        return {
+          limit() {
+            return this;
+          },
+          async find() {
+            return { items: configRecords };
+          },
+        };
+      },
+      async insert(collection, item) {
+        assert.equal(collection, 'AppConfig');
+        const record = { ...item, _id: 'app-config-created' };
+        configRecords.push(record);
+        return record;
+      },
+    },
+  };
+  await setupAppConfig({ client: configSetupClient, apply: true });
+  await setupAppConfig({ client: configSetupClient, apply: true });
+  assert.equal(configRecords.length, 1);
+  assert.deepEqual(configRecords[0], {
+    appEnabled: true,
+    message: DEFAULT_APP_CONFIG_MESSAGE,
+    _id: 'app-config-created',
+  });
+  assert.deepEqual(await getAppConfig({ client: configSetupClient }), {
+    appEnabled: true,
+    message: DEFAULT_APP_CONFIG_MESSAGE,
+  });
 
   const schemaFields = [
     { key: 'title', type: 'TEXT' },

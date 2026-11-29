@@ -1,9 +1,9 @@
-import { ApiError, apiHandler, getBearerToken } from '../api-utils.mjs';
+import { ApiError, marketplaceApiHandler, getBearerToken } from '../api-utils.mjs';
 import { serializeUser } from '../api-serializers.mjs';
 import { createWixAdminClient } from '../wix-admin.mjs';
 import { validateUserSession } from '../user-sessions.mjs';
 
-export default apiHandler(['GET'], async (request) => {
+export default marketplaceApiHandler(['GET'], async (request) => {
   const token = getBearerToken(request);
   const client = createWixAdminClient();
   const session = await validateUserSession(token, { client });

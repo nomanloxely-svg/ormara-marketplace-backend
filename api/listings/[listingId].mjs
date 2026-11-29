@@ -1,4 +1,10 @@
-import { ApiError, apiHandler, getBearerToken, getListingId, readJsonBody } from '../../api-utils.mjs';
+import {
+  ApiError,
+  marketplaceApiHandler,
+  getBearerToken,
+  getListingId,
+  readJsonBody,
+} from '../../api-utils.mjs';
 import { serializeListing } from '../../api-serializers.mjs';
 import { createWixAdminClient } from '../../wix-admin.mjs';
 import { deleteListing, getListingById, updateListing } from '../../listings.mjs';
@@ -19,7 +25,7 @@ function getReferenceId(reference) {
   return null;
 }
 
-export default apiHandler(['GET', 'PATCH', 'DELETE'], async (request) => {
+export default marketplaceApiHandler(['GET', 'PATCH', 'DELETE'], async (request) => {
   const listingId = getListingId(request);
   const client = createWixAdminClient();
 

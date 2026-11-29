@@ -111,6 +111,10 @@ export const COLLECTIONS = [
     { key: 'contactNumber', type: 'TEXT' },
     { key: 'status', type: 'TEXT' },
   ], 'title'),
+  defineCollection('AppConfig', [
+    { key: 'appEnabled', type: 'BOOLEAN' },
+    { key: 'message', type: 'TEXT' },
+  ], 'message'),
 ];
 
 async function getExistingCollectionIds(client) {

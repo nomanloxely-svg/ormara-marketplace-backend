@@ -56,6 +56,18 @@ function applyListingTypeFilter(query, listingType, client) {
   return query.and(saleOrLegacyQuery);
 }
 
+function applyListingSearchFilter(query, search, client) {
+  if (search === undefined || search.trim() === '') {
+    return query;
+  }
+  const searchTerm = search.trim();
+  const titleQuery = client.items.query(LISTINGS_COLLECTION).contains('title', searchTerm);
+  const descriptionQuery = client.items
+    .query(LISTINGS_COLLECTION)
+    .contains('description', searchTerm);
+  return query.and(titleQuery.or(descriptionQuery));
+}
+
 function getReferenceId(reference) {
   if (typeof reference === 'string') {
     return reference;
@@ -246,6 +258,7 @@ export async function listListingsPage({
   categoryId,
   areaId,
   listingType,
+  search,
   limit,
   offset,
   client = createWixAdminClient(),
@@ -260,8 +273,10 @@ export async function listListingsPage({
     query = query.eq('areaId', requireText(areaId, 'areaId'));
   }
   query = applyListingTypeFilter(query, listingType, client);
+  query = applyListingSearchFilter(query, search, client);
 
   const result = await query
+    .descending('_createdDate')
     .limit(limit)
     .skip(offset)
     .find({ consistentRead: true });
