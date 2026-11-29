@@ -13,7 +13,9 @@ import {
   updateListing,
 } from './listings.mjs';
 import { createMineListingsHandler } from './api/listings/mine.mjs';
+import { createListingsHandler } from './api/listings.mjs';
 import { serializeListing } from './api-serializers.mjs';
+import { addListingTypeField } from './add-listing-type-field.mjs';
 import { loginUser } from './user-auth.mjs';
 import { createWixAdminClient } from './wix-admin.mjs';
 import { createUserSession, logoutUserSession } from './user-sessions.mjs';
@@ -183,9 +185,40 @@ async function runInMemoryTest() {
         let pageOffset = 0;
         let sortField;
         let sortDirection = 1;
+        const matchesFilters = (item, currentFilters) => currentFilters.every((filter) => {
+          if (typeof filter === 'function') {
+            return filter(item);
+          }
+          const [field, operator, value] = filter;
+          if (operator === 'eq') return item[field] === value;
+          if (operator === 'ne') return item[field] !== value;
+          if (operator === 'empty') return item[field] === undefined || item[field] === null;
+          const itemValue = new Date(item[field]).getTime();
+          const filterValue = new Date(value).getTime();
+          return operator === 'gt' ? itemValue > filterValue : itemValue < filterValue;
+        });
         const query = {
           eq(field, value) {
             filters.push([field, 'eq', value]);
+            return query;
+          },
+          ne(field, value) {
+            filters.push([field, 'ne', value]);
+            return query;
+          },
+          isEmpty(field) {
+            filters.push([field, 'empty']);
+            return query;
+          },
+          or(otherQuery) {
+            const leftFilters = filters.splice(0);
+            filters.push((item) => (
+              matchesFilters(item, leftFilters) || matchesFilters(item, otherQuery.filters)
+            ));
+            return query;
+          },
+          and(otherQuery) {
+            filters.push((item) => matchesFilters(item, otherQuery.filters));
             return query;
           },
           gt(field, value) {
@@ -217,17 +250,11 @@ async function runInMemoryTest() {
           fields() {
             return query;
           },
+          get filters() {
+            return filters;
+          },
           async find() {
-            let items = collections[collection].filter((item) => (
-              filters.every(([field, operator, value]) => {
-                if (operator === 'eq') {
-                  return item[field] === value;
-                }
-                const itemValue = new Date(item[field]).getTime();
-                const filterValue = new Date(value).getTime();
-                return operator === 'gt' ? itemValue > filterValue : itemValue < filterValue;
-              })
-            ));
+            let items = collections[collection].filter((item) => matchesFilters(item, filters));
             if (sortField) {
               items = [...items].sort((left, right) => (
                 String(left[sortField]).localeCompare(String(right[sortField])) * sortDirection
@@ -267,6 +294,8 @@ async function runInMemoryTest() {
   });
   assert.equal(created.userId, 'user-1');
   assert.equal(created.status, 'pending');
+  assert.equal(created.listingType, 'sale');
+  assert.equal(serializeListing(created).listingType, 'sale');
   assert.deepEqual(created.images, [{ src: mediaReference }]);
   assert.equal((await getListingById({ client, listingId: created._id }))._id, created._id);
   assert.equal((await listListings({ client, categoryId: 'category-1', areaId: 'area-1' })).length, 1);
@@ -280,6 +309,88 @@ async function runInMemoryTest() {
   const nextApprovedPage = await listListingsPage({ client, limit: 1, offset: 1 });
   assert.deepEqual(nextApprovedPage.items.map((item) => item._id), ['approved-2']);
   assert.equal(nextApprovedPage.hasNext, false);
+  const legacyApproved = {
+    _id: 'legacy-approved',
+    title: 'Legacy listing',
+    status: 'approved',
+    categoryId: 'category-1',
+    areaId: 'area-1',
+    images: [],
+  };
+  const wantedApproved = {
+    _id: 'wanted-approved',
+    title: 'Wanted listing',
+    status: 'approved',
+    listingType: 'wanted',
+    categoryId: 'category-1',
+    areaId: 'area-1',
+    images: [],
+  };
+  collections.Listings.push(legacyApproved, wantedApproved);
+  assert.equal(serializeListing(legacyApproved).listingType, 'sale');
+
+  const saleCategoryPage = await listListingsPage({
+    client,
+    categoryId: 'category-1',
+    listingType: 'sale',
+    limit: 20,
+    offset: 0,
+  });
+  assert.ok(saleCategoryPage.items.some((item) => item._id === legacyApproved._id));
+  assert.ok(saleCategoryPage.items.every((item) => item.listingType !== 'wanted'));
+  const wantedCategoryPage = await listListingsPage({
+    client,
+    categoryId: 'category-1',
+    listingType: 'wanted',
+    limit: 20,
+    offset: 0,
+  });
+  assert.deepEqual(wantedCategoryPage.items.map((item) => item._id), [wantedApproved._id]);
+
+  const listingsHandler = createListingsHandler({ createClient: () => client });
+  const wantedApiResponse = await invokeApiHandler(listingsHandler, {
+    method: 'GET',
+    url: '/api/listings?listingType=wanted&categoryId=category-1&limit=20&offset=0',
+    headers: {},
+  });
+  assert.equal(wantedApiResponse.statusCode, 200);
+  assert.deepEqual(wantedApiResponse.body.data.map((item) => item.id), [wantedApproved._id]);
+  const defaultListingsResponse = await invokeApiHandler(listingsHandler, {
+    method: 'GET',
+    url: '/api/listings?categoryId=category-1&limit=20&offset=0',
+    headers: {},
+  });
+  assert.equal(defaultListingsResponse.statusCode, 200);
+  assert.ok(defaultListingsResponse.body.data.some((item) => item.id === legacyApproved._id));
+  assert.ok(defaultListingsResponse.body.data.every((item) => item.listingType === 'sale'));
+  const invalidTypeResponse = await invokeApiHandler(listingsHandler, {
+    method: 'GET',
+    url: '/api/listings?listingType=other',
+    headers: {},
+  });
+  assert.equal(invalidTypeResponse.statusCode, 400);
+
+  const schemaFields = [
+    { key: 'title', type: 'TEXT' },
+    { key: 'images', type: 'MEDIA_GALLERY' },
+    { key: 'imageUrls', type: 'TEXT' },
+  ];
+  const schemaPermissions = [{ role: 'ADMIN', permission: 'MANAGE' }];
+  const schemaClient = {
+    collections: {
+      async getDataCollection() {
+        return { fields: [...schemaFields], permissions: schemaPermissions };
+      },
+      async createDataCollectionField(_collectionId, { field }) {
+        schemaFields.push(field);
+      },
+    },
+  };
+  await addListingTypeField({ client: schemaClient, apply: true });
+  assert.ok(schemaFields.some((field) => field.key === 'listingType' && field.type === 'TEXT'));
+  assert.ok(schemaFields.some((field) => field.key === 'images' && field.type === 'MEDIA_GALLERY'));
+  assert.ok(schemaFields.some((field) => field.key === 'imageUrls' && field.type === 'TEXT'));
+  assert.deepEqual(schemaPermissions, [{ role: 'ADMIN', permission: 'MANAGE' }]);
   collections.Listings.push(
     {
       _id: 'owner-approved',
@@ -365,6 +476,33 @@ async function runInMemoryTest() {
   assert.equal(secondIsolatedPage.body.data[0].status, 'approved');
   assert.equal(secondIsolatedPage.body.pagination.hasMore, false);
 
+  const wantedWithoutPhotos = await createListing({
+    client,
+    sessionToken: ownerSession.token,
+    listing: { ...validListing, listingType: 'wanted' },
+  });
+  assert.equal(wantedWithoutPhotos.listingType, 'wanted');
+  assert.deepEqual(wantedWithoutPhotos.images, []);
+  assert.equal(wantedWithoutPhotos.imageUrls, '[]');
+  assert.deepEqual(serializeListing(wantedWithoutPhotos).images, []);
+  await assert.rejects(
+    createListing({
+      client,
+      sessionToken: ownerSession.token,
+      listing: { ...validListing, listingType: 'rent' },
+    }),
+    /listingType must be either "sale" or "wanted"/,
+  );
+  await assert.rejects(
+    updateListing({
+      client,
+      sessionToken: otherSession.token,
+      listingId: wantedWithoutPhotos._id,
+      updates: { listingType: 'sale' },
+    }),
+    /Only the listing owner/,
+  );
+
   const cloudinaryImageUrl =
     'https://res.cloudinary.com/test-cloud/image/upload/v1/ormara_uploads/photo.jpg';
   collections.UserUploads.push({
@@ -400,9 +538,14 @@ async function runInMemoryTest() {
     client,
     sessionToken: ownerSession.token,
     listingId: created._id,
-    updates: { price: 200, images: [{ src: mediaReference }] },
+    updates: {
+      price: 200,
+      images: [{ src: mediaReference }],
+      listingType: 'wanted',
+    },
   });
   assert.equal(updated.price, 200);
+  assert.equal(updated.listingType, 'wanted');
   assert.deepEqual(updated.images, [{ src: mediaReference }]);
   assert.equal(updated.userId, 'user-1');
 

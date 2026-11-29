@@ -14,6 +14,7 @@ const EDITABLE_FIELDS = new Set([
   'title',
   'description',
   'price',
+  'listingType',
   'images',
   'categoryId',
   'cityId',
@@ -27,6 +28,32 @@ function requireText(value, field) {
   }
 
   return value.trim();
+}
+
+function normalizeListingType(value) {
+  if (value === undefined) {
+    return 'sale';
+  }
+  if (value !== 'sale' && value !== 'wanted') {
+    throw new Error('listingType must be either "sale" or "wanted".');
+  }
+  return value;
+}
+
+function applyListingTypeFilter(query, listingType, client) {
+  if (listingType === undefined) {
+    return query;
+  }
+  const normalized = normalizeListingType(listingType);
+  if (normalized === 'wanted') {
+    return query.eq('listingType', 'wanted');
+  }
+
+  const saleOrLegacyQuery = client.items
+    .query(LISTINGS_COLLECTION)
+    .eq('listingType', 'sale')
+    .or(client.items.query(LISTINGS_COLLECTION).isEmpty('listingType'));
+  return query.and(saleOrLegacyQuery);
 }
 
 function getReferenceId(reference) {
@@ -114,6 +141,7 @@ function normalizeListingFields(listing) {
     throw new Error('price must be a finite number greater than or equal to zero.');
   }
   normalized.price = listing.price;
+  normalized.listingType = normalizeListingType(listing.listingType);
   const imageSources = normalizeImages(listing.images);
   normalized.images = imageSources
     .filter((source) => !isCloudinaryImageUrl(source))
@@ -156,6 +184,7 @@ function editableValuesFrom(item) {
     cityId: getReferenceId(item.cityId),
     areaId: getReferenceId(item.areaId),
     contactNumber: item.contactNumber,
+    listingType: item.listingType ?? 'sale',
   };
 }
 
@@ -196,6 +225,7 @@ export async function getListingById({ listingId, client = createWixAdminClient(
 export async function listListings({
   categoryId,
   areaId,
+  listingType,
   client = createWixAdminClient(),
 } = {}) {
   let query = client.items.query(LISTINGS_COLLECTION);
@@ -206,6 +236,7 @@ export async function listListings({
   if (areaId !== undefined) {
     query = query.eq('areaId', requireText(areaId, 'areaId'));
   }
+  query = applyListingTypeFilter(query, listingType, client);
 
   const result = await query.find({ consistentRead: true });
   return result.items ?? [];
@@ -214,6 +245,7 @@ export async function listListings({
 export async function listListingsPage({
   categoryId,
   areaId,
+  listingType,
   limit,
   offset,
   client = createWixAdminClient(),
@@ -227,6 +259,7 @@ export async function listListingsPage({
   if (areaId !== undefined) {
     query = query.eq('areaId', requireText(areaId, 'areaId'));
   }
+  query = applyListingTypeFilter(query, listingType, client);
 
   const result = await query
     .limit(limit)

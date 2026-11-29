@@ -31,6 +31,7 @@ export function serializeListing(listing) {
     title: listing.title,
     description: listing.description,
     price: listing.price,
+    listingType: listing.listingType === 'wanted' ? 'wanted' : 'sale',
     images: getListingImageSources(listing),
     categoryId: referenceId(listing.categoryId),
     cityId: referenceId(listing.cityId),

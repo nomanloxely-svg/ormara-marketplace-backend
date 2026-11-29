@@ -7,6 +7,7 @@
     "setup:collections": "node setup-collections.mjs",
     "setup:users-auth": "node add-users-password-hash.mjs",
     "setup:listings-image-urls": "node add-listing-image-urls-field.mjs",
+    "setup:listings-type": "node add-listing-type-field.mjs",
     "verify:collections": "node verify-collections.mjs",
     "seed:data": "node seed-data.mjs",
     "test:media": "node test-media.mjs",
