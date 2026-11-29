@@ -12,9 +12,9 @@ import {
   listUserListingsPage,
   updateListing,
 } from './listings.mjs';
-import { createMineListingsHandler } from './api/listings/mine.mjs';
-import { createListingsHandler } from './api/listings.mjs';
-import { createAppConfigHandler } from './api/app-config.mjs';
+import { createMineListingsHandler } from './routes/listings/mine.mjs';
+import { createListingsHandler } from './routes/listings.mjs';
+import { createAppConfigHandler } from './routes/app-config.mjs';
 import { getAppConfig, DEFAULT_APP_CONFIG_MESSAGE } from './app-config.mjs';
 import { serializeListing } from './api-serializers.mjs';
 import { addListingTypeField } from './add-listing-type-field.mjs';

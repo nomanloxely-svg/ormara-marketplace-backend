@@ -3,8 +3,8 @@ import { Readable } from 'node:stream';
 import { enforceAuthRateLimit } from './auth-rate-limit.mjs';
 import { apiHandler, readJsonBody } from './api-utils.mjs';
 import { cleanupExpiredData } from './data-maintenance.mjs';
-import { createImageUploadHandler } from './api/media/upload.mjs';
-import { createUploadUrlHandler } from './api/media/upload-url.mjs';
+import { createImageUploadHandler } from './routes/media/upload.mjs';
+import { createUploadUrlHandler } from './routes/media/upload-url.mjs';
 import {
   completeImageUpload,
   createImageUpload,

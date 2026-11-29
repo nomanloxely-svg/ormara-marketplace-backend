@@ -1,4 +1,10 @@
 {
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/router?__route=:path*"
+    }
+  ],
   "crons": [
     {
       "path": "/api/media/upload-url",

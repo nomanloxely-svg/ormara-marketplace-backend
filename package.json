@@ -16,6 +16,7 @@
     "test:auth": "node test-auth.mjs",
     "test:listings": "node test-listings.mjs",
     "test:hardening": "node test-hardening.mjs",
+    "test:router": "node test-api-router.mjs",
     "test:api:e2e": "node test-api-e2e.mjs",
     "api:dev": "node local-api.mjs",
     "test": "echo \"Error: no test specified\" && exit 1"
